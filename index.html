@@ -1,0 +1,1071 @@
+<!DOCTYPE html>
+<!--
+  Shader Photocall: a serverless page that cycles through the GLSL shaders of a
+  folder and overlays two texts on them, as a living photocall.
+  Copyright (C) 2026 Guillem Carbonell
+
+  This program is free software: you can redistribute it and/or modify it under
+  the terms of the GNU General Public License as published by the Free Software
+  Foundation, either version 3 of the License, or (at your option) any later
+  version. It is distributed WITHOUT ANY WARRANTY; see the LICENSE file.
+
+  The shaders and typefaces shipped next to this file are NOT part of the
+  program: they belong to their respective authors, under their own licenses.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shader Photocall</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body.quieto { cursor: none; }
+  body { font: 14px/1.4 system-ui, "Segoe UI", "Noto Sans", sans-serif; }
+
+  #lienzo {
+    position: fixed; inset: 0; width: 100%; height: 100%; display: block;
+    transition: opacity var(--fundido, .3s) linear;
+  }
+
+  /* White text + "difference" = the exact negative of whatever lies beneath. */
+  #codigo, #rotulo { color: #fff; mix-blend-mode: difference; }
+  #codigo {
+    position: fixed; inset: 0; margin: 0; padding: 3vmin; overflow: auto;
+    font: 13px/1.45 ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
+    white-space: pre-wrap; tab-size: 4; scrollbar-width: none;
+  }
+  #rotulo {
+    position: fixed; left: 3vmin; bottom: 3vmin; pointer-events: none;
+    font-weight: 600; font-size: clamp(14px, 2.4vmin, 28px);
+    letter-spacing: .08em; text-transform: uppercase;
+    opacity: 0; transition: opacity .6s;
+  }
+  #rotulo.visible { opacity: 1; }
+
+  #aviso {
+    position: fixed; left: 3vmin; right: 3vmin; top: 3vmin; margin: 0;
+    max-height: 45vh; overflow: auto; padding: 12px 16px;
+    background: rgba(40, 0, 0, .88); color: #ffc2b5; border-left: 3px solid #ff5a3c;
+    font: 12px/1.45 ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
+    white-space: pre-wrap;
+  }
+
+  #bienvenida {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(440px, 86vw); padding: 22px 26px; border-radius: 10px;
+    border: 1px solid #3a3a44; background: #15151a; color: #e8e8ee;
+  }
+  #bienvenida p { margin: 12px 0 0; }
+
+  /* Photocall: a square grid of texts, rotated as a whole; each text also rotates on its own. */
+  #photocall {
+    position: fixed; inset: 0; overflow: hidden; pointer-events: none;
+    color: #fff; opacity: var(--op, 1);
+    transition: opacity var(--td, 1.2s) ease, clip-path var(--td, 1.2s) ease;
+  }
+  #pc-malla {
+    position: absolute; left: 50%; top: 50%; display: grid; place-items: center;
+    transition: scale var(--td, 1.2s) ease, rotate var(--td, 1.2s) ease, filter var(--td, 1.2s) ease;
+  }
+
+  /* Enter and leave transitions: "fuera" (out) is the hidden state and each type decides what changes in it. */
+  #photocall.fuera { opacity: 0; }
+  #photocall[data-trans=zoom].fuera #pc-malla { scale: .5; }
+  #photocall[data-trans=alejar].fuera #pc-malla { scale: 1.8; }
+  #photocall[data-trans=giro].fuera #pc-malla { rotate: 25deg; scale: .8; }
+  #photocall[data-trans=desenfoque].fuera #pc-malla { filter: blur(30px); }
+  #photocall[data-trans=barrido] { clip-path: inset(0 0 0 0); }
+  #photocall[data-trans=barrido].fuera { opacity: var(--op, 1); clip-path: inset(0 100% 0 0); }
+  #photocall[data-trans=iris] { clip-path: circle(75% at 50% 50%); }
+  #photocall[data-trans=iris].fuera { opacity: var(--op, 1); clip-path: circle(0% at 50% 50%); }
+  #photocall[data-trans=cascada].fuera { opacity: var(--op, 1); }
+  #photocall[data-trans=cascada] #pc-malla > span {
+    transition: opacity calc(var(--td, 1.2s) * .4) ease calc(var(--ret, 0) * var(--td, 1.2s) * .6);
+  }
+  #photocall[data-trans=cascada].fuera #pc-malla > span { opacity: 0; }
+  #pc-malla span { white-space: nowrap; line-height: 1; }
+  #pc-malla .a { font-family: var(--fuenteA); font-size: var(--tamA); font-weight: var(--pesoA); transform: rotate(var(--giroA)); }
+  #pc-malla .b { font-family: var(--fuenteB); font-size: var(--tamB); font-weight: var(--pesoB); transform: rotate(var(--giroB)); }
+
+  /* Animations. Each one drives a different property, so several ticked at once add up.
+     Those on "cuerpo" (body) move the whole string; those on "i", letter by letter with a phase shift. */
+  #pc-malla .a { --amp: var(--ampA); }
+  #pc-malla .b { --amp: var(--ampB); }
+  #pc-malla .cuerpo { display: inline-block; }
+  #pc-malla i { display: inline-block; font-style: normal; white-space: pre; }
+  #pc-malla .a .cuerpo { animation: var(--animA); }
+  #pc-malla .b .cuerpo { animation: var(--animB); }
+  #pc-malla .a i { animation: var(--letraA); }
+  #pc-malla .b i { animation: var(--letraB); }
+  @keyframes pc-latido   { from { scale: max(.05, calc(1 - .18 * var(--amp))); } to { scale: calc(1 + .28 * var(--amp)); } }
+  @keyframes pc-balanceo { from { rotate: calc(-10deg * var(--amp)); } to { rotate: calc(10deg * var(--amp)); } }
+  @keyframes pc-vaiven   { from { translate: calc(-.6em * var(--amp)); } to { translate: calc(.6em * var(--amp)); } }
+  @keyframes pc-parpadeo { from { opacity: 1; } to { opacity: calc(1 - .85 * min(var(--amp), 1)); } }
+  @keyframes pc-vueltas  { to { transform: rotate(360deg); } }
+  @keyframes pc-onda     { from { translate: 0 calc(-.22em * var(--amp)); } to { translate: 0 calc(.22em * var(--amp)); } }
+  @keyframes pc-crece    { from { scale: max(.05, calc(1 - .2 * var(--amp))); } to { scale: calc(1 + .35 * var(--amp)); } }
+  @keyframes pc-bamboleo { from { rotate: calc(-14deg * var(--amp)); } to { rotate: calc(14deg * var(--amp)); } }
+  .anim { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+  .anim h2 { flex-basis: 100%; }
+
+  .pestanas { display: flex; gap: 6px; }
+  .pestanas button { letter-spacing: .06em; text-transform: uppercase; font-weight: 600; }
+  #ajustes .pestanas button[aria-pressed=true] { background: #2b2b6a; border-color: #5a5ad0; }
+  .panel[data-pes=shaders] .de-photocall, .panel[data-pes=photocall] .de-shaders { display: none; }
+  .rejilla .ancho { grid-column: 1 / -1; }
+  .rejilla label input[type=text] { flex: 1; min-width: 0; }
+  .rejilla h2 { grid-column: 1 / -1; }
+  .rejilla p { margin: 0; }
+
+  dialog {
+    padding: 0; border: 1px solid #3a3a44; border-radius: 10px;
+    background: #15151a; color: #e8e8ee;
+    width: min(560px, 92vw); max-height: 88vh;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, .6);
+  }
+  dialog::backdrop { background: rgba(0, 0, 0, .45); }
+  .panel { display: flex; flex-direction: column; max-height: 88vh; }
+  .panel > * { padding: 12px 18px; }
+  .panel > * + * { border-top: 1px solid #2a2a33; }
+  header, .fila { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 16px; letter-spacing: .06em; text-transform: uppercase; }
+  h2 { margin: 0; font-size: 12px; font-weight: 600; color: #9a9aa8; letter-spacing: .08em; text-transform: uppercase; }
+  .zona-lista { display: flex; flex-direction: column; gap: 8px; min-height: 120px; overflow: hidden; }
+  #lista { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
+  #lista li { display: flex; align-items: center; gap: 8px; border-radius: 6px; padding: 0 6px; }
+  #lista li button {
+    flex: 1; text-align: left; background: none; border: 0; color: inherit;
+    font: inherit; padding: 6px 4px; border-radius: 4px;
+  }
+  #lista li:hover { background: #20202a; }
+  #lista li.activo { background: #2b2b6a; }
+  #lista li.roto button { color: #ff8f7a; text-decoration: line-through; }
+  .nota { font-size: 12px; color: #8a8a98; }
+  .zona-lista .nota { margin: 0; }
+  .rejilla { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 22px; align-items: center; }
+  .rejilla label, .rejilla fieldset { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .rejilla label.marca { justify-content: flex-start; }
+  fieldset { border: 0; margin: 0; padding: 0; }
+  legend { float: left; padding: 0; }
+  input[type=number] { width: 5em; }
+  input[type=number], input[type=text], select, button:not(#lista button) {
+    background: #24242d; color: inherit; border: 1px solid #3a3a44; border-radius: 6px;
+    font: inherit; padding: 5px 9px;
+  }
+  button { cursor: pointer; }
+  button:not(#lista button):hover { background: #2e2e3a; }
+  :focus-visible { outline: 2px solid #8f8fff; outline-offset: 1px; }
+  input[type=checkbox], input[type=radio] { accent-color: #7d7dff; }
+  footer { font-size: 12px; color: #9a9aa8; }
+  kbd {
+    font: 11px ui-monospace, monospace; background: #24242d; border: 1px solid #3a3a44;
+    border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px; color: #e8e8ee;
+  }
+  @media (max-width: 480px) { .rejilla { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<canvas id="lienzo"></canvas>
+<div id="photocall" aria-hidden="true"><div id="pc-malla"></div></div>
+<pre id="codigo" hidden></pre>
+<div id="rotulo"></div>
+<pre id="aviso" hidden></pre>
+
+<div id="bienvenida" hidden>
+  <h1>Shader Photocall</h1>
+  <p id="bv-texto"></p>
+  <p><button id="bv-abrir"></button> <button id="bv-otra" hidden>Choose another folder…</button></p>
+  <p class="nota" id="bv-nota"></p>
+</div>
+
+<dialog id="ajustes" aria-label="Settings">
+  <div class="panel" data-pes="shaders">
+    <header>
+      <div class="pestanas">
+        <button id="pes-shaders" aria-pressed="true">Shaders</button>
+        <button id="pes-photocall" aria-pressed="false">Photocall</button>
+      </div>
+      <button id="cerrar" aria-label="Close">✕</button>
+    </header>
+
+    <section class="zona-lista de-shaders">
+      <div class="fila">
+        <h2>List</h2>
+        <span><button id="todos">All</button> <button id="ninguno">None</button></span>
+      </div>
+      <ul id="lista"></ul>
+      <p class="nota">The checkbox decides whether a shader joins the rotation; its name puts it on screen.</p>
+    </section>
+
+    <section class="rejilla de-shaders">
+      <label class="marca"><input type="checkbox" id="auto"> Auto-advance</label>
+      <label>Interval <span><input type="number" id="cadencia" min="1" max="3600" step="1"> s</span></label>
+      <fieldset>
+        <legend>Order</legend>
+        <span>
+          <label><input type="radio" name="orden" value="lineal"> Sequential</label>
+          <label><input type="radio" name="orden" value="aleatorio"> Random</label>
+        </span>
+      </fieldset>
+      <label>Crossfade <span><input type="number" id="fundido" min="0" max="5" step="0.1"> s</span></label>
+      <label class="marca"><input type="checkbox" id="rotular"> Show name on change</label>
+      <label>Resolution
+        <select id="escala">
+          <option value="1">100 %</option>
+          <option value="0.75">75 %</option>
+          <option value="0.5">50 %</option>
+          <option value="0.25">25 %</option>
+        </select>
+      </label>
+    </section>
+
+    <section class="fila de-shaders">
+      <span>Folder: <strong id="nombre-carpeta">none</strong></span>
+      <span>
+        <button id="releer">Reload</button>
+        <button id="cambiar">Change…</button>
+        <button id="completa">Fullscreen</button>
+      </span>
+      <input type="file" id="carpeta" webkitdirectory hidden>
+    </section>
+
+    <section class="rejilla de-photocall">
+      <label class="marca ancho"><input type="checkbox" data-pc="activo"> Show the texts over the shaders</label>
+      <h2>Text 1</h2>
+      <label class="ancho">Text <input type="text" data-pc="textoA" placeholder="Event name"></label>
+      <label>Font <input type="text" data-pc="fuenteA" list="fuentes"></label>
+      <label>Size <span><input type="number" data-pc="tamA" min="0.5" max="50" step="0.5"> %</span></label>
+      <label>Own rotation <span><input type="number" data-pc="giroA" min="-360" max="360" step="5"> °</span></label>
+      <label class="marca"><input type="checkbox" data-pc="negritaA"> Bold</label>
+      <div class="ancho anim" data-anim="A"></div>
+    </section>
+
+    <section class="rejilla de-photocall">
+      <h2>Text 2</h2>
+      <label class="ancho">Text <input type="text" data-pc="textoB" placeholder="#hashtag"></label>
+      <label>Font <input type="text" data-pc="fuenteB" list="fuentes"></label>
+      <label>Size <span><input type="number" data-pc="tamB" min="0.5" max="50" step="0.5"> %</span></label>
+      <label>Own rotation <span><input type="number" data-pc="giroB" min="-360" max="360" step="5"> °</span></label>
+      <label class="marca"><input type="checkbox" data-pc="negritaB"> Bold</label>
+      <div class="ancho anim" data-anim="B"></div>
+    </section>
+
+    <section class="rejilla de-photocall">
+      <h2>Grid</h2>
+      <label>Rotation <span><input type="number" data-pc="giro" min="-360" max="360" step="5"> °</span></label>
+      <label>Spacing <span><input type="number" data-pc="separacion" min="5" max="150" step="1"> %</span></label>
+      <label>Blend
+        <select data-pc="fusion">
+          <option value="difference">Negative</option>
+          <option value="exclusion">Exclusion</option>
+          <option value="normal">Plain colour</option>
+          <option value="screen">Screen (lightens)</option>
+          <option value="plus-lighter">Add (lightens more)</option>
+          <option value="color-dodge">Colour dodge</option>
+          <option value="overlay">Overlay</option>
+          <option value="soft-light">Soft light</option>
+          <option value="hard-light">Hard light</option>
+          <option value="multiply">Multiply (darkens)</option>
+          <option value="color-burn">Colour burn</option>
+          <option value="hue">Hue</option>
+          <option value="luminosity">Luminosity</option>
+        </select>
+      </label>
+      <label>Colour <input type="color" data-pc="color"></label>
+      <label class="ancho">Opacity <input type="range" data-pc="opacidad" min="0.05" max="1" step="0.05"></label>
+      <h2>Appearance</h2>
+      <label>Visible <span><input type="number" data-pc="visible" min="1" max="3600" step="1"> s</span></label>
+      <label>Hidden <span><input type="number" data-pc="oculto" min="0" max="3600" step="1"> s</span></label>
+      <label>Transition
+        <select data-pc="trans">
+          <option value="fundido">Fade</option>
+          <option value="corte">Hard cut</option>
+          <option value="zoom">Zoom (grow in)</option>
+          <option value="alejar">Zoom (shrink in)</option>
+          <option value="giro">Spin</option>
+          <option value="desenfoque">Blur</option>
+          <option value="barrido">Side wipe</option>
+          <option value="iris">Iris from the centre</option>
+          <option value="cascada">Cascade from the centre</option>
+        </select>
+      </label>
+      <label>Duration <span><input type="number" data-pc="transDur" min="0" max="20" step="0.1"> s</span></label>
+      <p class="ancho"><button id="pc-probar">Test the transition</button></p>
+      <p class="nota ancho">Size and spacing are in % of the short side of the screen. Each text's own rotation adds to the grid's:
+        with the grid at 45° and the texts at −45° they read horizontally, laid out in diamonds. With "Hidden" at 0 they never go away.</p>
+      <p class="nota ancho" id="pc-nfuentes">Any typefaces (.ttf, .otf, .woff, .woff2) found in the shader folder are loaded automatically.</p>
+      <p class="ancho"><button id="pc-fuentes">Also list the installed fonts</button></p>
+    </section>
+    <datalist id="fuentes">
+      <option value="sans-serif"><option value="serif"><option value="monospace"><option value="cursive">
+      <option value="system-ui"><option value="Impact"><option value="Arial Black"><option value="Georgia">
+      <option value="DejaVu Sans"><option value="DejaVu Serif"><option value="Liberation Sans"><option value="Noto Sans">
+    </datalist>
+
+    <footer>
+      <kbd>M</kbd> settings · <kbd>C</kbd> code · <kbd>V</kbd> previous · <kbd>B</kbd> next ·
+      <kbd>T</kbd> texts · <kbd>R</kbd> reload folder · <kbd>F</kbd> fullscreen · <kbd>Space</kbd> pause
+      <br>Shader Photocall is free software (GPL-3.0-or-later). The shaders belong to their respective authors.
+    </footer>
+  </div>
+</dialog>
+
+<script>
+'use strict';
+
+const $ = id => document.getElementById(id);
+const lienzo = $('lienzo'), codigo = $('codigo'), rotulo = $('rotulo'), aviso = $('aviso');
+const ajustes = $('ajustes'), lista = $('lista'), bienvenida = $('bienvenida');
+
+// ───────────────────────── Saved settings ─────────────────────────
+const CLAVE = 'shaders-web';
+const cfg = { auto: true, cadencia: 20, orden: 'lineal', fundido: 0.6, escala: 1, rotular: true, excluidos: [] };
+try { Object.assign(cfg, JSON.parse(localStorage.getItem(CLAVE) || '{}')); } catch (e) {}
+const PC_DEFECTO = {
+  activo: true, textoA: '', textoB: '',
+  fuenteA: 'sans-serif', tamA: 3.5, giroA: -45, negritaA: true,
+  fuenteB: 'sans-serif', tamB: 3, giroB: -45, negritaB: true,
+  giro: 45, separacion: 45, fusion: 'difference', color: '#ffffff', opacidad: 1,
+  visible: 15, oculto: 10, trans: 'fundido', transDur: 1.2,
+};
+// Animations: name → [label, relative duration]. Letter ones are phase-shifted along the string.
+const ANIM_LETRA = { onda: ['Wave', 1], crece: ['Grow', 1.4], bamboleo: ['Wobble', 0.8] };
+const ANIM_CUERPO = { latido: ['Pulse (zoom)', 1.3], balanceo: ['Swing', 1.7], vaiven: ['Sway', 2.3],
+  parpadeo: ['Blink', 1.1], vueltas: ['Spin', 8] };
+for (const x of ['A', 'B']) {
+  for (const k of Object.keys(ANIM_LETRA).concat(Object.keys(ANIM_CUERPO))) PC_DEFECTO[k + x] = false;
+  PC_DEFECTO['vel' + x] = 1;
+  PC_DEFECTO['amp' + x] = 1;
+}
+cfg.pc = Object.assign({}, PC_DEFECTO, cfg.pc);
+function guardar() { try { localStorage.setItem(CLAVE, JSON.stringify(cfg)); } catch (e) {} }
+
+// The folder handle is an object, not text: it is kept in IndexedDB.
+function bd() {
+  return new Promise((bien, mal) => {
+    const r = indexedDB.open('shaders-web', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => bien(r.result);
+    r.onerror = () => mal(r.error);
+  });
+}
+async function bdPedir(modo, hacer) {
+  const base = await bd();
+  return new Promise((bien, mal) => {
+    const r = hacer(base.transaction('kv', modo).objectStore('kv'));
+    r.onsuccess = () => bien(r.result);
+    r.onerror = () => mal(r.error);
+  });
+}
+const bdLeer = clave => bdPedir('readonly', a => a.get(clave));
+const bdGuardar = (clave, valor) => bdPedir('readwrite', a => a.put(valor, clave));
+
+// ───────────────────────── Shader folder ─────────────────────────
+const shaders = [];   // { archivo, nombre, fuente, roto, li }
+const EXT = /\.(glsl|frag|fs|fsh)$/i;
+const RECUERDA = 'showDirectoryPicker' in window;   // Chromium and Chrome; not Firefox
+let carpeta = null;         // remembered folder handle
+let nombreCarpeta = '';
+
+function registrar(archivo, texto) {
+  const fuente = texto.replace(/^﻿/, '').trimEnd() + '\n';
+  const titulo = fuente.match(/^\s*\/\/\s*(?:t[ií]tulo|title)\s*:\s*(.+)$/mi);
+  const nombre = titulo ? titulo[1].trim()
+    : archivo.replace(/^.*\//, '').replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+  const s = { archivo, nombre, fuente, roto: false, li: null };
+  const i = shaders.findIndex(x => x.archivo === archivo);
+  if (i >= 0) shaders[i] = s; else shaders.push(s);
+  return i >= 0 ? i : shaders.length - 1;
+}
+
+// Walks the folder and its subfolders, sorting shaders on one side and typefaces on the other.
+async function recorrer(dir, prefijo, salida) {
+  for await (const [nombre, h] of dir.entries()) {
+    if (nombre.startsWith('.')) continue;
+    if (h.kind === 'directory') await recorrer(h, prefijo + nombre + '/', salida);
+    else if (EXT.test(nombre)) salida.shaders.push({ ruta: prefijo + nombre, texto: await (await h.getFile()).text() });
+    else if (EXT_FUENTE.test(nombre)) salida.fuentes.push({ ruta: prefijo + nombre, datos: await (await h.getFile()).arrayBuffer() });
+  }
+  return salida;
+}
+
+// ───────────────────────── Typefaces from the folder ─────────────────────────
+const EXT_FUENTE = /\.(ttf|otf|woff2?)$/i;
+const PESOS = { thin: 100, hairline: 100, extralight: 200, ultralight: 200, light: 300, regular: 400, book: 400,
+  medium: 500, semibold: 600, demibold: 600, bold: 700, extrabold: 800, ultrabold: 800, black: 900, heavy: 900 };
+let carasCarpeta = [];
+
+// Reads the family name, the weight and the italic flag from the file itself (TTF or OTF).
+function leerSfnt(buf) {
+  try {
+    const v = new DataView(buf), firma = v.getUint32(0);
+    if (firma !== 0x00010000 && firma !== 0x4F54544F && firma !== 0x74727565) return null;
+    const tablas = {};
+    for (let i = 0, n = v.getUint16(4); i < n; i++) {
+      const o = 12 + i * 16;
+      tablas[String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3))] = v.getUint32(o + 8);
+    }
+    const d = { familia: '', peso: 400, estilo: 'normal' };
+    if (tablas.name != null) {
+      const t = tablas.name, base = t + v.getUint16(t + 4);
+      let mejor = -1;
+      for (let i = 0, n = v.getUint16(t + 2); i < n; i++) {
+        const r = t + 6 + i * 12, plat = v.getUint16(r), id = v.getUint16(r + 6);
+        // Name 16 is the "real" family (without "Bold", "Black"…); name 1 is the legacy one.
+        if ((id !== 1 && id !== 16) || (plat !== 3 && plat !== 1)) continue;
+        const nota = (id === 16 ? 2 : 0) + (plat === 3 ? 1 : 0);
+        if (nota <= mejor) continue;
+        const largo = v.getUint16(r + 8), o = base + v.getUint16(r + 10);
+        let s = '';
+        if (plat === 3) for (let k = 0; k + 1 < largo; k += 2) s += String.fromCharCode(v.getUint16(o + k));
+        else for (let k = 0; k < largo; k++) s += String.fromCharCode(v.getUint8(o + k));
+        if (s.trim()) { d.familia = s.trim(); mejor = nota; }
+      }
+    }
+    if (tablas['OS/2'] != null) {
+      d.peso = Math.min(900, Math.max(100, v.getUint16(tablas['OS/2'] + 4) || 400));
+      if (v.getUint16(tablas['OS/2'] + 62) & 1) d.estilo = 'italic';
+    }
+    if (tablas.fvar != null) d.peso = '100 900';   // variable font: good for any weight
+    return d.familia ? d : null;
+  } catch (e) { return null; }
+}
+
+// For what cannot be read from the inside (WOFF, WOFF2): guessed from the file name.
+function fuentePorNombre(ruta) {
+  let base = ruta.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+  const variable = /\[[^\]]*wght[^\]]*\]/.test(base);
+  base = base.replace(/\[.*?\]/g, '');
+  const m = base.match(/^(.*?)[-_ ]?(Thin|Hairline|ExtraLight|UltraLight|Light|Regular|Book|Medium|SemiBold|DemiBold|ExtraBold|UltraBold|Bold|Black|Heavy)?(Italic|Oblique)?$/);
+  return {
+    familia: (m[1] || base).replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim() || base,
+    peso: variable ? '100 900' : PESOS[(m[2] || 'regular').toLowerCase()],
+    estilo: m[3] ? 'italic' : 'normal',
+  };
+}
+
+async function ponerFuentes(lista) {
+  for (const c of carasCarpeta) document.fonts.delete(c);
+  carasCarpeta = [];
+  const familias = new Set();
+  for (const f of lista.sort((a, b) => a.ruta.localeCompare(b.ruta))) {
+    const d = leerSfnt(f.datos) || fuentePorNombre(f.ruta);
+    try {
+      const cara = await new FontFace(d.familia, f.datos, { weight: String(d.peso), style: d.estilo }).load();
+      document.fonts.add(cara);
+      carasCarpeta.push(cara);
+      familias.add(d.familia);
+    } catch (e) {}   // damaged file or a format the browser rejects: skipped
+  }
+  const sugerencias = $('fuentes');
+  sugerencias.querySelectorAll('[data-carpeta]').forEach(o => o.remove());
+  sugerencias.prepend(...[...familias].sort().map(f => {
+    const o = document.createElement('option');
+    o.value = f; o.label = 'from the folder'; o.dataset.carpeta = '1';
+    return o;
+  }));
+  $('pc-nfuentes').textContent = familias.size
+    ? 'Typefaces from the folder (' + familias.size + '): ' + [...familias].sort().join(', ') + '.'
+    : 'The folder has no typefaces. Any .ttf, .otf, .woff or .woff2 you put in it will show up here.';
+}
+
+// Replaces the whole list with what was read, keeping the current shader if it is still there.
+function poner(leidos) {
+  const antes = shaders[actual] && shaders[actual].archivo;
+  leidos.sort((a, b) => a.ruta.localeCompare(b.ruta, undefined, { numeric: true }));
+  shaders.length = 0; actual = -1; bolsa = []; historial = [];
+  for (const l of leidos) registrar(l.ruta, l.texto);
+  pintarLista();
+  $('nombre-carpeta').textContent = nombreCarpeta || 'none';
+  if (!shaders.length) {
+    return mostrarBienvenida('There are no shaders (.glsl, .frag, .fs or .fsh) in “' + nombreCarpeta + '”.');
+  }
+  bienvenida.hidden = true;
+  const c = candidatos();
+  let i = shaders.findIndex(s => s.archivo === antes);
+  if (i < 0) i = cfg.orden === 'aleatorio' ? c[Math.floor(Math.random() * c.length)] : c[0];
+  activar(i, true);
+}
+
+async function leerCarpeta() {
+  let leidos;
+  try { leidos = await recorrer(carpeta, '', { shaders: [], fuentes: [] }); }
+  catch (e) { return mostrarBienvenida(); }   // moved, deleted or permission lost
+  nombreCarpeta = carpeta.name;
+  await ponerFuentes(leidos.fuentes);
+  poner(leidos.shaders);
+}
+
+async function elegirCarpeta() {
+  if (!RECUERDA) return $('carpeta').click();
+  let h;
+  try { h = await showDirectoryPicker({ id: 'shaders', mode: 'read' }); }
+  catch (e) { return; }   // dialog cancelled
+  carpeta = h;
+  bdGuardar('carpeta', h).catch(() => {});
+  await leerCarpeta();
+}
+
+async function conPermiso(pedir) {
+  try {
+    if (await carpeta.queryPermission({ mode: 'read' }) === 'granted') return true;
+    return pedir && await carpeta.requestPermission({ mode: 'read' }) === 'granted';
+  } catch (e) { return false; }
+}
+
+async function releer() {
+  if (!carpeta) return elegirCarpeta();
+  if (await conPermiso(true)) await leerCarpeta();
+}
+
+// Browsers that cannot remember a folder: the classic folder picker, every time.
+$('carpeta').onchange = async e => {
+  const todos = [...e.target.files].filter(f => !/(^|\/)\./.test(f.webkitRelativePath));
+  const archivos = todos.filter(f => EXT.test(f.name));
+  nombreCarpeta = (e.target.files[0] && e.target.files[0].webkitRelativePath.split('/')[0]) || 'folder';
+  e.target.value = '';
+  await ponerFuentes(await Promise.all(todos.filter(f => EXT_FUENTE.test(f.name)).map(async f => ({
+    ruta: f.webkitRelativePath || f.name,
+    datos: await f.arrayBuffer(),
+  }))));
+  poner(await Promise.all(archivos.map(async f => ({
+    ruta: f.webkitRelativePath.replace(/^[^/]*\//, '') || f.name,
+    texto: await f.text(),
+  }))));
+};
+
+function mostrarBienvenida(mensaje) {
+  const reabrir = carpeta && !mensaje;
+  $('bv-texto').textContent = mensaje || (reabrir
+    ? 'The browser asks you to confirm access to “' + carpeta.name + '”.'
+    : 'Choose the folder where you keep your shaders. Every .glsl, .frag, .fs and .fsh is read, subfolders included.');
+  $('bv-abrir').textContent = reabrir ? 'Open “' + carpeta.name + '”' : 'Choose folder…';
+  $('bv-abrir').onclick = reabrir ? releer : elegirCarpeta;
+  $('bv-otra').hidden = !reabrir;
+  $('bv-nota').textContent = (RECUERDA
+    ? 'The folder is remembered: every time you refresh the page the files are read again.'
+    : 'This browser cannot remember folders, so you will have to choose it on every visit. Chromium and Chrome do remember it.')
+    + ' Press M to open the settings.';
+  bienvenida.hidden = false;
+}
+
+// ───────────────────────── WebGL ─────────────────────────
+const gl = lienzo.getContext('webgl2', { antialias: false }) || lienzo.getContext('webgl', { antialias: false });
+const GL2 = !!gl && typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+
+const VERT100 = 'attribute vec2 a_pos;void main(){gl_Position=vec4(a_pos,0.0,1.0);}';
+const VERT300 = '#version 300 es\nin vec2 a_pos;void main(){gl_Position=vec4(a_pos,0.0,1.0);}';
+const CABECERA = 'uniform vec3 iResolution;uniform float iTime;uniform float iTimeDelta;uniform float iFrameRate;' +
+  'uniform int iFrame;uniform vec4 iMouse;uniform vec4 iDate;' +
+  'uniform sampler2D iChannel0;uniform sampler2D iChannel1;uniform sampler2D iChannel2;uniform sampler2D iChannel3;\n';
+const UNIFORMES = ['iResolution', 'iTime', 'iTimeDelta', 'iFrameRate', 'iFrame', 'iMouse', 'iDate',
+  'u_resolution', 'u_time', 'u_mouse', 'resolution', 'time', 'mouse'];
+
+// Two conventions are accepted:
+//   · mainImage(out vec4, in vec2) with iTime, iResolution, iMouse…  (Shadertoy style)
+//   · void main() with u_time/u_resolution/u_mouse or time/resolution/mouse
+function montar(fuente) {
+  const es300 = /^\s*#version\s+300\s+es/.test(fuente);
+  if (/\bmainImage\s*\(/.test(fuente) && !es300) {
+    if (GL2) return { v300: true, frag:
+      '#version 300 es\nprecision highp float;precision highp int;' + CABECERA +
+      'out vec4 _salida;\n#line 1\n' + fuente +
+      '\nvoid main(){vec4 c=vec4(0.0,0.0,0.0,1.0);mainImage(c,gl_FragCoord.xy);_salida=vec4(c.rgb,1.0);}' };
+    return { v300: false, frag:
+      'precision highp float;' + CABECERA + '#line 0\n' + fuente +
+      '\nvoid main(){vec4 c=vec4(0.0,0.0,0.0,1.0);mainImage(c,gl_FragCoord.xy);gl_FragColor=vec4(c.rgb,1.0);}' };
+  }
+  if (es300 && !GL2) throw new Error('This shader needs GLSL ES 3.00 and the browser only offers WebGL 1.');
+  const conPrecision = /\bprecision\s+\w+\s+float\s*;/.test(fuente);
+  return { v300: es300, frag: (es300 || conPrecision) ? fuente : 'precision highp float;\n#line 0\n' + fuente };
+}
+
+function compilar(tipo, fuente) {
+  const s = gl.createShader(tipo);
+  gl.shaderSource(s, fuente);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const registro = gl.getShaderInfoLog(s) || 'Compile error';
+    gl.deleteShader(s);
+    throw new Error(registro);
+  }
+  return s;
+}
+
+function enlazar(fuente) {
+  const m = montar(fuente);
+  const f = compilar(gl.FRAGMENT_SHADER, m.frag);
+  const v = compilar(gl.VERTEX_SHADER, m.v300 ? VERT300 : VERT100);
+  const p = gl.createProgram();
+  gl.attachShader(p, v); gl.attachShader(p, f);
+  gl.bindAttribLocation(p, 0, 'a_pos');
+  gl.linkProgram(p);
+  gl.deleteShader(v); gl.deleteShader(f);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    const registro = gl.getProgramInfoLog(p) || 'Link error';
+    gl.deleteProgram(p);
+    throw new Error(registro);
+  }
+  const u = {};
+  for (const n of UNIFORMES) u[n] = gl.getUniformLocation(p, n);
+  return { p, u };
+}
+
+function prepararGL() {
+  // A single triangle that overflows the screen: cheaper than two and with no diagonal seam.
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  // A 1×1 black texture for any iChannel a shader may declare.
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+}
+
+// ───────────────────────── State and rotation ─────────────────────────
+let prog = null, actual = -1, inicio = 0, previo = 0, fotograma = 0, proximo = Infinity;
+let turno = 0, bolsa = [], historial = [];
+const raton = { x: 0, y: 0, cx: 0, cy: 0, pulsado: false };
+
+function candidatos() {
+  const c = shaders.map((s, i) => i).filter(i => !cfg.excluidos.includes(shaders[i].archivo));
+  return c.length ? c : shaders.map((s, i) => i);
+}
+
+function barajar(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function reprogramar() { proximo = performance.now() + Math.max(1, cfg.cadencia) * 1000; }
+
+function paso(dir) {
+  const c = candidatos();
+  if (!c.length) return;
+  if (cfg.orden === 'aleatorio') {
+    // Backwards retraces the path; forwards draws from a shuffled bag,
+    // so none repeats until all of them have been shown.
+    if (dir < 0 && historial.length) return activar(historial.pop(), true);
+    bolsa = bolsa.filter(i => c.includes(i) && i !== actual);
+    if (!bolsa.length) bolsa = barajar(c.filter(i => i !== actual));
+    return activar(bolsa.length ? bolsa.pop() : actual);
+  }
+  const p = c.indexOf(actual);
+  let i;
+  if (p >= 0) i = c[(p + dir + c.length) % c.length];
+  else if (dir > 0) i = c.find(x => x > actual) ?? c[0];
+  else i = [...c].reverse().find(x => x < actual) ?? c[c.length - 1];
+  activar(i);
+}
+
+function activar(i, sinHistorial) {
+  if (i < 0 || i >= shaders.length) return;
+  if (!sinHistorial && actual >= 0 && actual !== i) {
+    historial.push(actual);
+    if (historial.length > 200) historial.shift();
+  }
+  actual = i;
+  reprogramar();
+  marcarActivo();
+  const mio = ++turno;
+  const mitad = prog ? cfg.fundido * 500 : 0;
+  if (mitad > 0) {
+    lienzo.style.setProperty('--fundido', (mitad / 1000) + 's');
+    lienzo.style.opacity = 0;
+    setTimeout(() => { if (mio === turno) { cambiar(i); lienzo.style.opacity = 1; } }, mitad);
+  } else {
+    cambiar(i);
+    lienzo.style.opacity = 1;
+  }
+}
+
+function cambiar(i) {
+  const s = shaders[i];
+  if (!s) return;
+  codigo.textContent = s.fuente;
+  codigo.scrollTop = 0;
+  try {
+    const nuevo = enlazar(s.fuente);
+    if (prog) gl.deleteProgram(prog.p);
+    prog = nuevo;
+    inicio = previo = performance.now();
+    fotograma = 0;
+    s.roto = false;
+    aviso.hidden = true;
+    if (cfg.rotular) avisar(s.nombre);
+  } catch (e) {
+    s.roto = true;
+    aviso.textContent = s.archivo + ' does not compile:\n\n' + e.message;
+    aviso.hidden = false;
+  }
+  if (s.li) s.li.classList.toggle('roto', s.roto);
+}
+
+let relojRotulo = 0;
+function avisar(texto) {
+  rotulo.textContent = texto;
+  rotulo.classList.add('visible');
+  clearTimeout(relojRotulo);
+  relojRotulo = setTimeout(() => rotulo.classList.remove('visible'), 2600);
+}
+
+// ───────────────────────── Drawing ─────────────────────────
+function cuadro(ahora) {
+  requestAnimationFrame(cuadro);
+  const dpr = (window.devicePixelRatio || 1) * cfg.escala;
+  const w = Math.max(1, Math.round(lienzo.clientWidth * dpr));
+  const h = Math.max(1, Math.round(lienzo.clientHeight * dpr));
+  if (lienzo.width !== w || lienzo.height !== h) { lienzo.width = w; lienzo.height = h; }
+  gl.viewport(0, 0, w, h);
+
+  if (cfg.auto && shaders.length > 1 && ahora >= proximo) paso(1);
+  if (!prog) return;
+
+  const t = (ahora - inicio) / 1000, dt = Math.max(1e-4, (ahora - previo) / 1000);
+  previo = ahora;
+  const u = prog.u, d = new Date();
+  gl.useProgram(prog.p);
+  // A null location (a uniform the shader does not use) is silently ignored.
+  gl.uniform3f(u.iResolution, w, h, 1);
+  gl.uniform1f(u.iTime, t);
+  gl.uniform1f(u.iTimeDelta, dt);
+  gl.uniform1f(u.iFrameRate, 1 / dt);
+  gl.uniform1i(u.iFrame, fotograma++);
+  gl.uniform4f(u.iMouse, raton.cx ? raton.x : 0, raton.cx ? raton.y : 0, raton.pulsado ? raton.cx : -raton.cx, -raton.cy);
+  gl.uniform4f(u.iDate, d.getFullYear(), d.getMonth(), d.getDate(),
+    d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000);
+  gl.uniform2f(u.u_resolution, w, h);
+  gl.uniform2f(u.resolution, w, h);
+  gl.uniform1f(u.u_time, t);
+  gl.uniform1f(u.time, t);
+  gl.uniform2f(u.u_mouse, raton.mx || 0, raton.my || 0);
+  gl.uniform2f(u.mouse, (raton.mx || 0) / w, (raton.my || 0) / h);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ───────────────────────── Photocall ─────────────────────────
+const capaPC = $('photocall'), malla = $('pc-malla');
+let relojPC = 0, pcALaVista = true;
+
+function pintarPC() {
+  const p = cfg.pc, a = p.textoA.trim(), b = p.textoB.trim();
+  malla.textContent = '';
+  capaPC.style.mixBlendMode = p.fusion;
+  capaPC.style.color = p.color;
+  if (!p.activo || (!a && !b)) return;
+
+  // The grid is as large as the screen diagonal, so it covers the screen at any rotation.
+  const corto = Math.min(innerWidth, innerHeight);
+  const paso = Math.max(24, p.separacion / 100 * corto);
+  let n = Math.min(61, Math.ceil(Math.hypot(innerWidth, innerHeight) / paso) + 1);
+  if (n % 2 === 0) n++;   // odd: one cell lands exactly on the centre
+  malla.style.gridTemplateColumns = `repeat(${n}, ${paso}px)`;
+  malla.style.gridAutoRows = paso + 'px';
+  malla.style.transform = `translate(-50%, -50%) rotate(${p.giro}deg)`;
+  for (const x of ['A', 'B']) {
+    // Named families are quoted (there are names such as "Press Start 2P"); generic ones are not.
+    const familias = p['fuente' + x].split(',').map(f => f.trim().replace(/^["']|["']$/g, '')).filter(Boolean)
+      .map(f => /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-[a-z-]+|math|emoji)$/.test(f) ? f : JSON.stringify(f));
+    capaPC.style.setProperty('--fuente' + x, familias.concat('sans-serif').join(', '));
+    capaPC.style.setProperty('--tam' + x, p['tam' + x] / 100 * corto + 'px');
+    capaPC.style.setProperty('--peso' + x, p['negrita' + x] ? 700 : 400);
+    capaPC.style.setProperty('--giro' + x, p['giro' + x] + 'deg');
+    capaPC.style.setProperty('--amp' + x, Math.min(4, Math.max(0, p['amp' + x])));
+    capaPC.style.setProperty('--anim' + x, animacion(x, ANIM_CUERPO));
+    capaPC.style.setProperty('--letra' + x, animacion(x, ANIM_LETRA));
+  }
+
+  // Chessboard: even cells hold text 1, odd cells text 2. If one is missing, the other takes every cell.
+  // Cells that fall off screen are left empty: with the grid rotated they are almost half of them.
+  const moldes = { A: a && molde('A', a), B: b && molde('B', b) };
+  const rad = p.giro * Math.PI / 180, cs = Math.cos(rad), sn = Math.sin(rad), centro = (n - 1) / 2;
+  const margen = paso + 0.4 * corto / 100 * Math.max([...a].length * p.tamA, [...b].length * p.tamB);
+  const radio = Math.hypot(innerWidth, innerHeight) / 2 + margen;
+  const trozos = document.createDocumentFragment();
+  for (let i = 0; i < n * n; i++) {
+    const col = i % n, fila = Math.floor(i / n);
+    const x = (col - centro) * paso, y = (fila - centro) * paso;
+    if (Math.abs(x * cs - y * sn) > innerWidth / 2 + margen || Math.abs(x * sn + y * cs) > innerHeight / 2 + margen) {
+      trozos.append(document.createElement('span'));
+      continue;
+    }
+    const esA = (col + fila) % 2 === 0 ? !!a : !b;
+    const celda = moldes[esA ? 'A' : 'B'].cloneNode(true);
+    celda.style.setProperty('--ret', (Math.hypot(x, y) / radio).toFixed(3));   // cascade delay: the farther, the later
+    trozos.append(celda);
+  }
+  malla.append(trozos);
+}
+
+function duracion(x) { return 2 / Math.min(20, Math.max(0.05, cfg.pc['vel' + x])); }
+
+// The CSS animation list of one text, for the whole string or for its letters.
+function animacion(x, grupo) {
+  const d = duracion(x);
+  return Object.keys(grupo).filter(k => cfg.pc[k + x]).map(k => k === 'vueltas'
+    ? `pc-vueltas ${(d * grupo[k][1]).toFixed(3)}s linear infinite`
+    : `pc-${k} ${(d * grupo[k][1]).toFixed(3)}s ease-in-out infinite alternate`).join(', ') || 'none';
+}
+
+// A sample cell that is cloned afterwards. It is only split into letters if an animation needs it.
+function molde(x, texto) {
+  const celda = document.createElement('span'), cuerpo = document.createElement('span');
+  celda.className = x.toLowerCase();
+  cuerpo.className = 'cuerpo';
+  if (Object.keys(ANIM_LETRA).some(k => cfg.pc[k + x])) {
+    const d = duracion(x);
+    [...texto].forEach((letra, i) => {
+      const l = document.createElement('i');
+      l.textContent = letra;
+      l.style.animationDelay = (-i * 0.3 * d).toFixed(3) + 's';   // the negative delay is the phase shift of the wave
+      cuerpo.append(l);
+    });
+  } else cuerpo.textContent = texto;
+  celda.append(cuerpo);
+  return celda;
+}
+
+// The animation controls of each text are generated, since both sets are identical.
+for (const caja of document.querySelectorAll('[data-anim]')) {
+  const x = caja.dataset.anim;
+  const casilla = ([k, v]) => `<label class="marca"><input type="checkbox" data-pc="${k + x}"> ${v[0]}</label>`;
+  caja.innerHTML = '<h2>Letter animation</h2>' + Object.entries(ANIM_LETRA).map(casilla).join('') +
+    '<h2>String animation</h2>' + Object.entries(ANIM_CUERPO).map(casilla).join('') +
+    `<h2>All ticked ones add up</h2>
+     <label>Speed <input type="number" data-pc="vel${x}" min="0.05" max="20" step="0.1"></label>
+     <label>Strength <input type="number" data-pc="amp${x}" min="0" max="4" step="0.1"></label>`;
+}
+
+function verPC() {
+  const p = cfg.pc;
+  capaPC.dataset.trans = p.trans;
+  capaPC.style.setProperty('--op', p.opacidad);
+  capaPC.style.setProperty('--td', (p.trans === 'corte' ? 0 : Math.min(20, Math.max(0, p.transDur))) + 's');
+  capaPC.classList.toggle('fuera', !(p.activo && pcALaVista));
+}
+$('pc-probar').onclick = () => { pcALaVista = !pcALaVista; verPC(); };
+
+// Its own show/hide cycle, independent of the shader rotation. Any setting change restarts it in view.
+function programarPC() {
+  const p = cfg.pc;
+  clearTimeout(relojPC);
+  pcALaVista = true;
+  verPC();
+  if (!p.activo || !(p.oculto > 0) || !(p.visible > 0)) return;
+  const alternar = () => {
+    pcALaVista = !pcALaVista;
+    verPC();
+    relojPC = setTimeout(alternar, (pcALaVista ? p.visible : p.oculto) * 1000);
+  };
+  relojPC = setTimeout(alternar, p.visible * 1000);
+}
+
+function alternarPC() {
+  cfg.pc.activo = !cfg.pc.activo;
+  guardar(); volcarAjustes(); pintarPC(); programarPC();
+  avisar(cfg.pc.activo ? 'Texts shown' : 'Texts hidden');
+}
+
+// Every photocall control carries data-pc with the name of its setting.
+ajustes.addEventListener('input', e => {
+  const el = e.target, clave = el.dataset.pc;
+  if (!clave) return;
+  const numero = el.type === 'number' || el.type === 'range';
+  if (numero && (el.value === '' || isNaN(Number(el.value)))) return;
+  cfg.pc[clave] = el.type === 'checkbox' ? el.checked : numero ? Number(el.value) : el.value;
+  guardar(); pintarPC(); programarPC();
+});
+addEventListener('resize', pintarPC);
+
+for (const p of ['shaders', 'photocall']) {
+  $('pes-' + p).onclick = () => {
+    document.querySelector('.panel').dataset.pes = p;
+    for (const q of ['shaders', 'photocall']) $('pes-' + q).setAttribute('aria-pressed', q === p);
+  };
+}
+
+if ('queryLocalFonts' in window) {
+  $('pc-fuentes').onclick = async () => {
+    try {
+      const familias = [...new Set((await queryLocalFonts()).map(f => f.family))].sort();
+      $('fuentes').querySelectorAll('option:not([data-carpeta])').forEach(o => o.remove());
+      $('fuentes').append(...familias.map(f => Object.assign(document.createElement('option'), { value: f })));
+      avisar(familias.length + ' fonts in the list');
+    } catch (e) { avisar('The browser did not grant permission'); }
+  };
+} else $('pc-fuentes').hidden = true;
+
+// ───────────────────────── Settings dialog ─────────────────────────
+function pintarLista() {
+  lista.textContent = '';
+  shaders.forEach((s, i) => {
+    const li = document.createElement('li');
+    const casilla = document.createElement('input');
+    casilla.type = 'checkbox';
+    casilla.checked = !cfg.excluidos.includes(s.archivo);
+    casilla.setAttribute('aria-label', 'In the rotation: ' + s.nombre);
+    casilla.onchange = () => {
+      cfg.excluidos = cfg.excluidos.filter(a => a !== s.archivo);
+      if (!casilla.checked) cfg.excluidos.push(s.archivo);
+      guardar();
+    };
+    const boton = document.createElement('button');
+    boton.textContent = s.nombre;
+    boton.title = s.archivo;
+    boton.onclick = () => activar(i);
+    li.append(casilla, boton);
+    li.classList.toggle('roto', s.roto);
+    s.li = li;
+    lista.append(li);
+  });
+  marcarActivo();
+}
+
+function marcarActivo() {
+  shaders.forEach((s, i) => {
+    if (!s.li) return;
+    s.li.classList.toggle('activo', i === actual);
+    s.li.lastChild.setAttribute('aria-current', i === actual);
+  });
+}
+
+function volcarAjustes() {
+  $('auto').checked = cfg.auto;
+  $('cadencia').value = cfg.cadencia;
+  $('fundido').value = cfg.fundido;
+  $('escala').value = String(cfg.escala);
+  $('rotular').checked = cfg.rotular;
+  for (const r of document.getElementsByName('orden')) r.checked = r.value === cfg.orden;
+  for (const el of ajustes.querySelectorAll('[data-pc]')) {
+    if (el.type === 'checkbox') el.checked = cfg.pc[el.dataset.pc]; else el.value = cfg.pc[el.dataset.pc];
+  }
+}
+
+function alternarAjustes() {
+  if (ajustes.open) return ajustes.close();
+  volcarAjustes();
+  ajustes.showModal();
+  const li = shaders[actual] && shaders[actual].li;
+  if (li) { li.scrollIntoView({ block: 'nearest' }); li.lastChild.focus(); }
+}
+
+function pantallaCompleta() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => avisar('Fullscreen is not available'));
+}
+
+// In fullscreen the system is asked not to dim or lock the screen.
+// The browser drops the lock by itself when the tab is no longer visible, so it is requested again on return.
+let despierta = null;
+async function vigilia() {
+  const hace = !!document.fullscreenElement && document.visibilityState === 'visible';
+  if (!hace) {
+    if (despierta) { despierta.release().catch(() => {}); despierta = null; }
+    return;
+  }
+  if (despierta || !('wakeLock' in navigator)) return;
+  try {
+    despierta = await navigator.wakeLock.request('screen');
+    despierta.addEventListener('release', () => { despierta = null; });
+  } catch (e) { avisar('The system will not keep the screen awake'); }
+}
+document.addEventListener('fullscreenchange', vigilia);
+document.addEventListener('visibilitychange', vigilia);
+
+function alternarAuto() {
+  cfg.auto = !cfg.auto;
+  if (cfg.auto) reprogramar();
+  volcarAjustes(); guardar();
+  avisar(cfg.auto ? 'Rotation running' : 'Rotation paused');
+}
+
+$('auto').onchange = e => { cfg.auto = e.target.checked; reprogramar(); guardar(); };
+$('cadencia').onchange = e => {
+  cfg.cadencia = Math.min(3600, Math.max(1, Number(e.target.value) || 20));
+  e.target.value = cfg.cadencia; reprogramar(); guardar();
+};
+$('fundido').onchange = e => {
+  cfg.fundido = Math.min(5, Math.max(0, Number(e.target.value) || 0));
+  e.target.value = cfg.fundido; guardar();
+};
+$('escala').onchange = e => { cfg.escala = Number(e.target.value) || 1; guardar(); };
+$('rotular').onchange = e => { cfg.rotular = e.target.checked; guardar(); };
+for (const r of document.getElementsByName('orden')) {
+  r.onchange = () => { cfg.orden = r.value; bolsa = []; guardar(); };
+}
+$('todos').onclick = () => { cfg.excluidos = []; guardar(); pintarLista(); };
+$('ninguno').onclick = () => { cfg.excluidos = shaders.map(s => s.archivo); guardar(); pintarLista(); };
+$('cerrar').onclick = () => ajustes.close();
+$('completa').onclick = pantallaCompleta;
+$('releer').onclick = releer;
+$('cambiar').onclick = $('bv-otra').onclick = elegirCarpeta;
+ajustes.addEventListener('click', e => { if (e.target === ajustes) ajustes.close(); });
+
+// ───────────────────────── Keyboard and mouse ─────────────────────────
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const el = e.target;
+  // While typing in a field, letters are text and not shortcuts.
+  if (el instanceof HTMLSelectElement ||
+      (el instanceof HTMLInputElement && !['checkbox', 'radio', 'range', 'color'].includes(el.type))) return;
+  switch (e.key.toLowerCase()) {
+    case 'm': alternarAjustes(); break;
+    case 'c': codigo.hidden = !codigo.hidden; break;
+    case 'v': paso(-1); break;
+    case 'b': paso(1); break;
+    case 't': alternarPC(); break;
+    case 'r': releer(); break;
+    case 'f': pantallaCompleta(); break;
+    case ' ':
+      if (ajustes.open || el instanceof HTMLButtonElement) return;   // there Space presses the focused control
+      alternarAuto(); break;
+    default: return;
+  }
+  e.preventDefault();
+});
+
+let relojCursor = 0;
+addEventListener('pointermove', e => {
+  const k = lienzo.width / Math.max(1, lienzo.clientWidth);
+  raton.mx = e.clientX * k;
+  raton.my = (lienzo.clientHeight - e.clientY) * k;
+  if (raton.pulsado) { raton.x = raton.mx; raton.y = raton.my; }
+  document.body.classList.remove('quieto');
+  clearTimeout(relojCursor);
+  relojCursor = setTimeout(() => {
+    if (!ajustes.open && bienvenida.hidden) document.body.classList.add('quieto');
+  }, 2500);
+});
+addEventListener('pointerdown', e => {
+  if (ajustes.open || bienvenida.contains(e.target)) return;
+  raton.pulsado = true;
+  raton.x = raton.cx = raton.mx; raton.y = raton.cy = raton.my;
+});
+addEventListener('pointerup', () => { raton.pulsado = false; });
+addEventListener('dblclick', e => { if (!ajustes.open && !bienvenida.contains(e.target)) pantallaCompleta(); });
+
+// ───────────────────────── Start-up ─────────────────────────
+(async function () {
+  if (!gl) {
+    aviso.textContent = 'This browser does not offer WebGL: there is no way to draw the shaders.';
+    aviso.hidden = false;
+    return;
+  }
+  prepararGL();
+  pintarPC();
+  programarPC();
+  requestAnimationFrame(cuadro);
+  if (RECUERDA) {
+    try { carpeta = (await bdLeer('carpeta')) || null; } catch (e) {}
+    // With permission still granted it reads without asking; otherwise a click is needed.
+    if (carpeta && await conPermiso(false)) return leerCarpeta();
+  }
+  mostrarBienvenida();
+})();
+</script>
+</body>
+</html>

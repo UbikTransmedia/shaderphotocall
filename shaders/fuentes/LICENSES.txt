@@ -1,0 +1,58 @@
+TYPEFACES IN THIS FOLDER
+
+All of them are free: they may be used, copied and redistributed, commercial
+events included. They are not part of Shader Photocall and are not covered by
+its GPL: each keeps its own licence, whose full text is in "licenses/".
+
+Family                        Files                             Licence
+----------------------------  --------------------------------  ---------------------------
+Comfortaa                     Comfortaa-*.otf                   SIL Open Font License 1.1
+Cal Sans                      CalSans_Regular.ttf               SIL Open Font License 1.1
+Inter Display                 InterDisplay-*.ttf                SIL Open Font License 1.1
+Cantarell                     Cantarell-*.otf                   SIL Open Font License 1.1
+Hack                          Hack-*.ttf                        MIT and Bitstream Vera
+TeX Gyre Adventor             texgyreadventor-*.otf             GUST Font License (LPPL 1.3c)
+TeX Gyre Heros Cn             texgyreheroscn-*.otf              GUST Font License (LPPL 1.3c)
+TeX Gyre Pagella              texgyrepagella-*.otf              GUST Font License (LPPL 1.3c)
+TeX Gyre Bonum                texgyrebonum-*.otf                GUST Font License (LPPL 1.3c)
+TeX Gyre Chorus               texgyrechorus-mediumitalic.otf    GUST Font License (LPPL 1.3c)
+Latin Modern Roman Dunhill    lmromandunh10-regular.otf         GUST Font License (LPPL 1.3c)
+Bebas Neue                    BebasNeue-Regular.ttf             SIL Open Font License 1.1
+Anton                         Anton-Regular.ttf                 SIL Open Font License 1.1
+Oswald                        Oswald[wght].ttf                  SIL Open Font License 1.1
+Pacifico                      Pacifico-Regular.ttf              SIL Open Font License 1.1
+Lobster                       Lobster-Regular.ttf               SIL Open Font License 1.1
+Righteous                     Righteous-Regular.ttf             SIL Open Font License 1.1
+Monoton                       Monoton-Regular.ttf               SIL Open Font License 1.1
+Bungee                        Bungee-Regular.ttf                SIL Open Font License 1.1
+Permanent Marker              PermanentMarker-Regular.ttf       Apache License 2.0
+Press Start 2P                PressStart2P-Regular.ttf          SIL Open Font License 1.1
+
+The last ten come from Google Fonts (github.com/google/fonts); each one's
+licence, with its copyright notice, is in "licenses/google-fonts/".
+
+What each one is
+  Comfortaa            rounded geometric, friendly
+  Cal Sans             headline face, geometric and tight (single weight)
+  Inter Display        modern grotesque; "Bold" switches to Black, very heavy
+  Cantarell            humanist; hairline (Thin) without "Bold", ExtraBold with it
+  Hack                 monospaced, terminal style
+  TeX Gyre Adventor    classic geometric, Avant Garde style
+  TeX Gyre Heros Cn    condensed grotesque, Helvetica Condensed style: fits long texts
+  TeX Gyre Pagella     elegant roman, Palatino style
+  TeX Gyre Bonum       wide, sturdy roman, Bookman style
+  TeX Gyre Chorus      chancery calligraphic (single weight)
+  LM Roman Dunhill     roman with extremely tall ascenders, very peculiar (single weight)
+  Bebas Neue           poster face, condensed, capitals only
+  Anton                poster face, condensed and very black
+  Oswald               condensed gothic; variable: "Bold" uses its real 700 weight
+  Pacifico             brush script, beach mood
+  Lobster              bold script with ligatures
+  Righteous            geometric with an art deco air
+  Monoton              neon, triple stroke; needs large sizes
+  Bungee               urban signage, wide, capitals only
+  Permanent Marker     hand-drawn marker
+  Press Start 2P       pixel face, arcade style
+
+To add more: copy any .ttf, .otf, .woff or .woff2 here and refresh the page.
+They show up in the suggestions of the "Font" field under their real name.
